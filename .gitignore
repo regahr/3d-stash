@@ -1,0 +1,4 @@
+node_modules/
+out/
+assets/people/demo/
+.DS_Store

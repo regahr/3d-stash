@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Halve stair room, tests 1 and 2 (three.js)</title>
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"../../lib/three.module.js"}}</script>
+</head><body>
+<script type="module">
+// Halve stair room. A pitch black room, one stair per person, a soft light along each stair.
+// ?shot=wide|side|close picks the camera. ?who=xbot|michelle|soldier|rpm picks our guy (others follow ?crowd=).
+// ?lineup=1 shows the 4 people models side by side. renderFrame(n) draws frame n from its number only (30 fps).
+// People are posed by code: two-bone reach for arms and legs, head and spine turned in world space.
+import * as THREE from "three";
+import { EffectComposer } from "../../lib/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "../../lib/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "../../lib/jsm/postprocessing/UnrealBloomPass.js";
+import { ShaderPass } from "../../lib/jsm/postprocessing/ShaderPass.js";
+import { OutputPass } from "../../lib/jsm/postprocessing/OutputPass.js";
+import { GLTFLoader } from "../../lib/jsm/loaders/GLTFLoader.js";
+import * as SkeletonUtils from "../../lib/jsm/utils/SkeletonUtils.js";
+
+const Q = new URLSearchParams(location.search);
+const SHOT = Q.get("shot") || "close", WHO = Q.get("who") || "xbot", CROWD = Q.get("crowd") || WHO;
+const FILM = Q.get("film") === "1", FILM2 = Q.get("film") === "2", LINEUP = Q.get("lineup") === "1", FPS = 30;
+const W = +(Q.get("w") || 1080), H = Math.round(W * 16 / 9), FILM_S = 31, FRAMES = FILM || FILM2 ? FILM_S * FPS : 210;
+const FILES = { xbot: "demo/Xbot", michelle: "demo/Michelle", soldier: "demo/Soldier", rpm: "demo/readyplayer.me", qman: "q_male_casual", qsmooth: "q_smooth_male_casual",
+  m_long: "q_smooth_male_longsleeve", m_shirt: "q_smooth_male_shirt", m_suit: "q_smooth_male_suit",
+  f_casual: "q_smooth_female_casual", f_dress: "q_smooth_female_dress", f_tank: "q_smooth_female_tanktop", f_alt: "q_smooth_female_alternative" };
+// Quaternius bone names -> the Mixamo names the posing code uses
+const QMAP = { Abdomen: "Spine", Torso: "Spine1", UpperLegL: "LeftUpLeg", LowerLegL: "LeftLeg", FootL: "LeftFoot", UpperLegR: "RightUpLeg", LowerLegR: "RightLeg", FootR: "RightFoot",
+  UpperArmL: "LeftArm", LowerArmL: "LeftForeArm", PalmL: "LeftHand", FingersL: "LeftHandMiddle1", UpperArmR: "RightArm", LowerArmR: "RightForeArm", PalmR: "RightHand", FingersR: "RightHandMiddle1" };
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H); document.body.appendChild(renderer.domElement);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.15;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x000000);
+scene.fog = new THREE.FogExp2(0x000000, 0.055);
+const camera = new THREE.PerspectiveCamera(40, W / H, 0.05, 200);
+const v3 = (x, y, z) => new THREE.Vector3(x, y, z), UP = v3(0, 1, 0);
+const ease = t => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
+const seg = (f, a, b) => ease((f - a) / (b - a)); // 0 before frame a, 1 after frame b
+
+// ---------- room and stairs ----------
+const RISE = 0.18, RUN = 0.32, WIDE = 1.1;
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshStandardMaterial({ color: 0x0a0b0d, roughness: 0.42 }));
+floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+scene.add(new THREE.HemisphereLight(0x8090a0, 0x000000, 0.04));
+const stairMat = new THREE.MeshStandardMaterial({ color: 0x232428, roughness: 0.72 });
+const stripMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffe9cf, emissiveIntensity: 1.8 });
+// x, front edge z, number of steps. Ours is index 0.
+const STAIRS = FILM2 ? [[0, 0, 48], [2.8, -1.2, 48], [-2.9, -0.5, 48], [5.7, -2.6, 48], [-5.9, -1.8, 48], [8.5, -4.2, 48], [-8.8, -3.4, 48], [11.4, -5.6, 48], [-11.7, -5.0, 48]] : [[0, 0, 22], [2.7, -1.2, 24], [-2.9, -0.4, 22], [5.6, -2.6, 26], [-5.9, -1.8, 24], [8.4, -4.4, 26], [-8.8, -3.6, 26]];
+const stepTop = (s, j) => (j + 1) * RISE;                           // j = -1 is the floor
+const stepZ = (s, j) => STAIRS[s][1] - (j + 0.5) * RUN;             // middle of tread j
+const boxG = new THREE.BoxGeometry(1, 1, 1);
+const stripG = new THREE.BoxGeometry(WIDE, 0.014, 0.018);
+const stripsOf = []; // per stair, per step: the strip mesh (ours turn lime later)
+STAIRS.forEach(([x, z0, n], s) => {
+  const strips = [];
+  for (let j = 0; j < n; j++) {
+    const top = stepTop(s, j), m = new THREE.Mesh(boxG, stairMat);
+    m.scale.set(WIDE, top, RUN); m.position.set(x, top / 2, z0 - (j + 0.5) * RUN);
+    m.castShadow = m.receiveShadow = true; scene.add(m);
+    const st = new THREE.Mesh(stripG, s === 0 ? stripMat.clone() : stripMat); // under the nose of each step
+    st.position.set(x, top - 0.02, z0 - j * RUN + 0.012); scene.add(st); strips.push(st);
+  }
+  stripsOf.push(strips);
+  for (let j = 0; j < (FILM2 ? 40 : n); j += FILM2 ? 10 : 5) { // soft light along the stair: small lamps just beside the treads
+    const L = new THREE.PointLight(0xffe2c0, 0.9, 3.4, 2);
+    L.position.set(x + (j % 2 ? -0.75 : 0.75), stepTop(s, j) + 0.3, stepZ(s, j)); scene.add(L);
+  }
+});
+
+// ---------- people, posed by code ----------
+const GL = new GLTFLoader(), lib = new Map();
+const plainOf = k => k === "xbot";
+async function model(k) { if (!lib.has(k)) lib.set(k, await GL.loadAsync("../../assets/people/" + FILES[k] + ".glb")); return lib.get(k); }
+const _a = v3(), _b = v3(), _c = v3(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
+const wpos = (o, out = v3()) => o.getWorldPosition(out);
+const wquat = (o, out = new THREE.Quaternion()) => o.getWorldQuaternion(out);
+function setWorldQ(bone, q) { wquat(bone.parent, _q2).invert(); bone.quaternion.copy(_q2.multiply(q)); bone.updateMatrixWorld(true); }
+function rotWorld(bone, dq) { setWorldQ(bone, dq.clone().multiply(wquat(bone))); }
+function aim(bone, child, dir) { const cur = wpos(child, _a).sub(wpos(bone, _b)).normalize(); rotWorld(bone, _q.setFromUnitVectors(cur, dir.clone().normalize())); }
+// tip: for rigs whose foot bone is not a child of the shin, the foot's rest spot in shin space
+function ik2(up, lo, end, target, pole, tip) {
+  const tipW = () => tip ? lo.localToWorld(tip.clone()) : wpos(end);
+  const A = wpos(up), l1 = wpos(lo).distanceTo(A), l2 = tipW().distanceTo(wpos(lo));
+  const AT = target.clone().sub(A), d = Math.min(Math.max(AT.length(), 0.02), l1 + l2 - 0.002); AT.normalize();
+  const along = (l1 * l1 - l2 * l2 + d * d) / (2 * d), h = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+  const pd = pole.clone().sub(A); pd.sub(AT.clone().multiplyScalar(pd.dot(AT))).normalize();
+  const K = A.clone().addScaledVector(AT, along).addScaledVector(pd, h);
+  aim(up, lo, K.clone().sub(A));
+  const E = A.addScaledVector(AT, d), cur = tipW().sub(wpos(lo)).normalize();
+  rotWorld(lo, _q.setFromUnitVectors(cur, E.clone().sub(K).normalize()));
+  if (tip) { end.position.copy(end.parent.worldToLocal(E.clone())); end.updateMatrixWorld(true); }
+}
+const isUnder = (o, a) => { for (let x = o.parent; x; x = x.parent) if (x === a) return true; return false; };
+const figureMat = new THREE.MeshStandardMaterial({ color: 0xc4c7cc, roughness: 0.55 }), figureJoint = new THREE.MeshStandardMaterial({ color: 0x55585e, roughness: 0.6 });
+class Person {
+  constructor(gltf, height = 1.78, plain = false) {
+    this.root = SkeletonUtils.clone(gltf.scene); this.b = {};
+    this.root.traverse(o => { if (o.isBone) { const k = o.name.replace(/^mixamorig:?/, ""); this.b[QMAP[k] || k] = o; }
+      if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; if (plain) o.material = /Joints/.test(o.name) ? figureJoint : figureMat; } });
+    scene.add(this.root); this.root.updateMatrixWorld(true);
+    const top = this.b.HeadTop_End ? wpos(this.b.HeadTop_End).y : wpos(this.b.Head).y + (wpos(this.b.Head).y - wpos(this.b.Neck).y) * 1.9;
+    this.scale = height / top; this.root.scale.setScalar(this.scale); this.root.updateMatrixWorld(true);
+    this.rest = new Map(Object.values(this.b).map(b => [b, { q: b.quaternion.clone(), p: b.position.clone() }]));
+    this.grip = this.b.LeftHandIndex1 ? 0.5 : 0.1; // Quaternius hands have one finger bone
+    this.armLen = wpos(this.b.LeftArm).distanceTo(wpos(this.b.LeftForeArm)) + wpos(this.b.LeftForeArm).distanceTo(wpos(this.b.LeftHand));
+    this.hipY = wpos(this.b.Hips).y; this.neckY = wpos(this.b.Neck).y; this.ankleY = wpos(this.b.LeftFoot).y;
+    this.footQ = { L: wquat(this.b.LeftFoot), R: wquat(this.b.RightFoot) };
+    // the bone that carries both the hips and the legs (Mixamo: Hips; Quaternius: Body)
+    let pv = this.b.Hips; while (pv && !isUnder(this.b.LeftUpLeg, pv)) pv = pv.parent; this.pelvis = pv || this.b.Hips;
+    this.tip = {}; for (const S of ["Left", "Right"]) if (!isUnder(this.b[S + "Foot"], this.b[S + "Leg"])) this.tip[S] = this.b[S + "Leg"].worldToLocal(wpos(this.b[S + "Foot"]));
+  }
+  // pose: { at:[x,z], yaw, hips:Vector3 offset from standing, feet:{L,R} world ankle points, hands:{L,R} world points,
+  //         look:{yaw,pitch}, bend, grip }
+  pose(p) {
+    const b = this.b; for (const [bone, r] of this.rest) { bone.quaternion.copy(r.q); bone.position.copy(r.p); }
+    this.root.position.set(p.at[0], 0, p.at[1]); this.root.rotation.set(0, p.yaw ?? Math.PI, 0); this.root.updateMatrixWorld(true);
+    const fwd = v3(0, 0, 1).applyQuaternion(this.root.quaternion), right = fwd.clone().cross(UP); // character's own right
+    this.fwd = fwd; this.right = right;
+    const hp = v3(p.at[0], this.hipY, p.at[1]).add(p.hips || v3());
+    const pw = wpos(this.pelvis).add(hp.sub(wpos(b.Hips)));
+    this.pelvis.position.copy(this.pelvis.parent.worldToLocal(pw)); this.pelvis.updateMatrixWorld(true);
+    if (p.hipTilt) rotWorld(b.Hips, _q.setFromAxisAngle(fwd, p.hipTilt));
+    if (p.bend) { const nr = right.clone().negate(); for (const [bn, k] of [["Spine", 0.3], ["Spine1", 0.3], ["Spine2", 0.4]]) if (b[bn]) rotWorld(b[bn], _q.setFromAxisAngle(nr, p.bend * (b.Spine2 ? k : 0.5))); }
+    if (p.twist && b.Spine1) rotWorld(b.Spine1, _q.setFromAxisAngle(UP, p.twist));
+    for (const s of ["L", "R"]) { // legs: knee points forward, foot flat
+      const S = s === "L" ? "Left" : "Right", t = p.feet[s];
+      ik2(b[S + "UpLeg"], b[S + "Leg"], b[S + "Foot"], t, wpos(b[S + "UpLeg"]).addScaledVector(fwd, 1.0).addScaledVector(UP, -0.3), this.tip[S]);
+      setWorldQ(b[S + "Foot"], new THREE.Quaternion().setFromAxisAngle(UP, p.yaw ?? Math.PI).multiply(this.footQ[s]).premultiply(_q.setFromAxisAngle(right, p.toe?.[s] || 0)));
+    }
+    const ly = p.look?.yaw || 0, lp = p.look?.pitch || 0; // head: neck takes 40 %, head 60 %
+    for (const [bn, k] of [["Neck", 0.4], ["Head", 0.6]]) { rotWorld(b[bn], _q.setFromAxisAngle(UP, ly * k)); rotWorld(b[bn], _q.setFromAxisAngle(right, lp * k)); }
+    const HT = typeof p.hands === "function" ? p.hands(b, fwd, right) : p.hands;
+    for (const s of ["L", "R"]) { // arms: elbow points down and back
+      const S = s === "L" ? "Left" : "Right", t = HT[s], side = s === "L" ? -1 : 1;
+      const pole = wpos(b[S + "Arm"]).addScaledVector(fwd, -0.6).addScaledVector(right, 0.35 * side).addScaledVector(UP, -0.6);
+      ik2(b[S + "Arm"], b[S + "ForeArm"], b[S + "Hand"], t, pole);
+      if (p.palm) { const fa = wpos(b[S + "Hand"]).sub(wpos(b[S + "ForeArm"])).normalize(); rotWorld(b[S + "Hand"], _q.setFromAxisAngle(fa, p.palm * side)); }
+      const g = p.grip ?? 0.35; // curl the fingers a little so hands are not flat
+      for (const f of ["Index", "Middle", "Ring", "Pinky"]) for (let i = 1; i <= 3; i++) { const fb = b[S + "Hand" + f + i]; if (fb) fb.rotateZ(g * side * (i === 1 ? 0.8 : 1.1)); }
+    }
+  }
+}
+// where an ankle sits on step j of stair s (j = -1 is the floor in front of it)
+const foot = (s, j, side, P) => v3(STAIRS[s][0] + side * 0.11, stepTop(s, j) + P.ankleY - 0.0, j < 0 ? STAIRS[s][1] + 0.22 : stepZ(s, j) + 0.03);
+// step-over-step climbing, one step every `per` seconds; arms swing a little by the sides
+function climbPose(P, s, t, per, start) {
+  const k = t / per, n = Math.floor(k), ph = ease(k - n), j = start + n; // foot moving from j-1 to j+1, other foot on j
+  const moveL = n % 2 === 0, x = STAIRS[s][0];
+  const from = foot(s, j - 1, moveL ? -1 : 1, P), to = foot(s, j + 1, moveL ? -1 : 1, P), stay = foot(s, j, moveL ? 1 : -1, P);
+  const mv = from.clone().lerp(to, ph); mv.y += Math.sin(Math.PI * ph) * 0.1;
+  const zc = STAIRS[s][1] - (j + ph) * RUN, yc = stepTop(s, j - 1) + ph * RISE + RISE * 0.5;
+  const hips = v3(0, yc - 0.06 - 0.02 * Math.sin(Math.PI * ph), 0); // knees soft
+  const sw = (moveL ? 1 : -1) * Math.sin(Math.PI * ph) * 0.12;
+  const at = [x, zc + 0.02];
+  return { at, yaw: Math.PI, hips, bend: 0.12, feet: moveL ? { L: mv, R: stay } : { L: stay, R: mv },
+    hands: { L: v3(x - 0.24, P.hipY + yc - 0.32, zc - sw), R: v3(x + 0.24, P.hipY + yc - 0.32, zc + sw) }, palm: 0, grip: 0.5,
+    look: { yaw: 0, pitch: 0.12 } };
+}
+
+// ---------- film 2: robots that help, people that move less stiffly ----------
+// hands hang from the shoulders; sw > 0 swings the left arm forward and the right arm back
+const swingArms = (P, sw, reach) => (b, fwd, right) => {
+  const out = {};
+  for (const [s, S, side] of [["L", "Left", -1], ["R", "Right", 1]]) {
+    const k = side < 0 ? sw : -sw, sh = wpos(b[S + "Arm"]);
+    out[s] = reach?.[s] ? reach[s](sh, fwd, right) : sh.addScaledVector(UP, -P.armLen * 0.86).addScaledVector(fwd, k * 0.2 + 0.05).addScaledVector(right, side * 0.06);
+  }
+  return out;
+};
+// step over step, with hips that sway onto the standing foot, arms that swing and a torso that turns against the hips
+function climb2(P, s, t, per, start, xoff, look) {
+  const k = Math.max(0, t) / per, n = Math.floor(k), ph = ease(k - n), j = start + n, moveL = n % 2 === 0, x = STAIRS[s][0] + xoff;
+  const ft = (jj, side) => { const v = foot(s, jj, side, P); v.x += xoff; return v; };
+  const from = ft(j - 1, moveL ? -1 : 1), to = ft(j + 1, moveL ? -1 : 1), stay = ft(j, moveL ? 1 : -1);
+  const mv = from.clone().lerp(to, ph); mv.y += Math.sin(Math.PI * ph) * 0.1;
+  const zc = STAIRS[s][1] - (j + ph) * RUN, yc = stepTop(s, j - 1) + ph * RISE + RISE * 0.5;
+  const sway = 0.028 * -Math.cos(Math.PI * (k + 0.5)), sw = moveL ? -(2 * ph - 1) : 2 * ph - 1;
+  return { at: [x, zc + 0.02], yaw: Math.PI, hips: v3(sway, yc - 0.06 - 0.025 * Math.sin(Math.PI * ph), 0), bend: 0.16, twist: 0.1 * sw,
+    hipTilt: -sway * 1.2, feet: moveL ? { L: mv, R: stay } : { L: stay, R: mv }, hands: swingArms(P, sw * 0.85), grip: P.grip,
+    look: look ?? { yaw: -0.1 * sw, pitch: 0.1 } };
+}
+const bump = (t, a, b, ramp = 0.35) => sg(t, a, a + ramp) - sg(t, b - ramp, b);
+// the first step from the floor onto step 0 (right foot), then climb2 takes over from `t1`
+function firstStep(P, s, xoff, t, t0, t1) {
+  const u = sg(t, t0, t1), ft = (jj, side) => { const v = foot(s, jj, side, P); v.x += xoff; return v; };
+  const R = ft(-1, 1).lerp(ft(0, 1), u); R.y += Math.sin(Math.PI * u) * 0.1; const L = ft(-1, -1);
+  const zc = (STAIRS[s][1] + 0.24) * (1 - u) + (STAIRS[s][1] + 0.02) * u;
+  return { L, R, zc, yc: u * RISE * 0.5, u };
+}
+const H_T0 = 14.2, H_T1 = 14.9, H_PER = 0.8, R_T0 = 12.6, R_T1 = 13.3, R_PER = 0.8, HX = 0.2, RX = -0.27;
+const limeAt = j => j === 0 ? H_T1 : H_T1 + j * H_PER;
+function heroPose(P, t) {
+  const look = { yaw: 0.9 * bump(t, 8.6, 12.0, 0.7), pitch: 0.45 * bump(t, 4.5, 6.2, 0.6) - 0.35 * bump(t, 6.6, 8.2, 0.5) - 0.12 * bump(t, 8.6, 12.0, 0.7) + 0.3 * bump(t, 12.0, 14.0, 0.5) };
+  if (t >= H_T1) return climb2(P, 0, t - H_T1, H_PER, 0, HX, { yaw: 0, pitch: 0.12 });
+  const fs = firstStep(P, 0, HX, t, H_T0, H_T1), shift = 0.018 * Math.sin(t * 0.9);
+  return { at: [HX, fs.zc], yaw: Math.PI, hips: v3(shift * (1 - fs.u), -0.02 + fs.yc + Math.sin(t * 1.5) * 0.004, 0), hipTilt: -shift, bend: 0.05 + 0.1 * fs.u,
+    feet: { L: fs.L, R: fs.R }, hands: swingArms(P, 0.15 * fs.u + 0.03 * Math.sin(t * 0.9)), grip: P.grip, look };
+}
+function robotPose(P, t) {
+  const back = { yaw: -1.15 * (bump(t, 15.0, 16.2) + bump(t, 18.6, 19.8)), pitch: -0.2 * (bump(t, 15.0, 16.2) + bump(t, 18.6, 19.8)) + 0.1 };
+  if (t >= R_T1) { const c = climb2(P, 0, t - R_T1, R_PER, 0, RX, back); c.twist += back.yaw * 0.25; return c; }
+  const z = STAIRS[0][1] + 0.24, ft = (jj, side) => { const v = foot(0, jj, side, P); v.x += RX; return v; };
+  if (t < 11.3) { // walks in on the floor from his left, facing him
+    const x0 = -2.6, x1 = -0.45, per = 0.5, k = Math.max(0, Math.min(t - 8.5, 2.5)) / per, n = Math.floor(Math.min(k, 4.999)), ph = ease(Math.min(1, k - n));
+    const stepLen = (x1 - x0) / 5, moveL = n % 2 === 0, side = moveL ? -1 : 1;  // facing +x: its left foot is at -z
+    const fz = sd => z - sd * 0.08, fx = i => x0 + i * stepLen;
+    const mv = v3(fx(n - 1 + 2 * ph) , P.ankleY + Math.sin(Math.PI * ph) * 0.06, fz(side)), stay = v3(fx(n), P.ankleY, fz(-side));
+    if (k >= 5) { mv.x = fx(5); mv.y = P.ankleY; stay.x = fx(5); }
+    const hx = (mv.x + stay.x) / 2, sw = moveL ? -(2 * ph - 1) : 2 * ph - 1, walking = k < 5;
+    const reach = { R: (sh, fwd, right) => sh.addScaledVector(fwd, 0.42 * bump(t, 10.4, 11.4, 0.4)).addScaledVector(UP, -P.armLen * (0.86 - 0.6 * bump(t, 10.4, 11.4, 0.4))) };
+    return { at: [hx, z], yaw: Math.PI / 2, hips: v3(0, -0.02 - (walking ? 0.02 * Math.sin(Math.PI * ph) : 0), 0), bend: 0.06, twist: walking ? 0.08 * sw : 0,
+      feet: moveL ? { L: mv, R: stay } : { L: stay, R: mv }, hands: swingArms(P, walking ? sw * 0.8 : 0, reach), grip: 0.3,
+      look: { yaw: 0, pitch: -0.15 + 0.1 * sg(t, 10.0, 10.6) } };
+  }
+  // turns to the stair, points up it, takes the first step
+  const u = sg(t, 11.3, 11.9), end = v3(-0.45, P.ankleY, z);
+  const Lf = v3(end.x, P.ankleY, z - 0.08).lerp(ft(-1, -1), u), Rf = v3(end.x, P.ankleY, z + 0.08).lerp(ft(-1, 1), u);
+  Lf.y += Math.sin(Math.PI * sg(t, 11.3, 11.6)) * 0.05; Rf.y += Math.sin(Math.PI * sg(t, 11.6, 11.9)) * 0.05;
+  const fs = firstStep(P, 0, RX, t, R_T0, R_T1), point = bump(t, 11.9, 12.9, 0.35);
+  const reach = { R: (sh, fwd, right) => sh.addScaledVector(fwd, 0.45 * point).addScaledVector(UP, -P.armLen * (0.86 - 0.95 * point)) };
+  return { at: [-0.45 * (1 - u) + RX * u, fs.u > 0 ? fs.zc : z], yaw: Math.PI / 2 + (Math.PI / 2) * u, hips: v3(0, -0.02 + fs.yc, 0), bend: 0.06,
+    feet: fs.u > 0 ? { L: fs.L, R: fs.R } : { L: Lf, R: Rf }, hands: swingArms(P, 0, reach), grip: 0.3, look: { yaw: -0.6 * point, pitch: 0.25 * point } };
+}
+function logoTexture() {
+  const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d");
+  g.fillStyle = "#0B0C0E"; g.beginPath(); g.arc(128, 128, 128, 0, 7); g.fill();
+  g.save(); g.beginPath(); g.arc(128, 128, 112, 0, 7); g.clip(); g.translate(16, 16); g.scale(224 / 64, 224 / 64);
+  g.fillStyle = "#F1F2F0"; g.fill(new Path2D("M0 0H64V12H44V24H30V36H16V48H0Z")); g.fillStyle = "#D4FF3F"; g.fill(new Path2D("M0 52H20V40H34V28H48V16H64V64H0Z")); g.restore();
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const badgeMat = new THREE.MeshBasicMaterial({ map: logoTexture(), transparent: true, color: 0xb0b0b0 }), badgeG = new THREE.CircleGeometry(0.07, 32);
+const robots = []; // { P, badge }
+function placeBadges() { for (const r of robots) { const c = wpos(r.P.b.Spine2 || r.P.b.Spine1); r.badge.position.copy(c).addScaledVector(r.P.fwd, 0.085).addScaledVector(UP, 0.02); r.badge.quaternion.copy(r.P.root.quaternion); } }
+
+// ---------- the phone ----------
+const phone = new THREE.Group();
+const body = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.152, 0.009), new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.35, metalness: 0.3 }));
+const screenMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xdfe8ff, emissiveIntensity: 0.8 });
+const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.064, 0.142), screenMat); screen.position.z = 0.0047;
+phone.add(body, screen); scene.add(phone);
+const phoneLight = new THREE.SpotLight(0xd8e4ff, 0.22, 1.6, 1.1, 0.9, 2); phoneLight.position.set(0, 0, 0.02);
+const plT = new THREE.Object3D(); plT.position.set(0, 0, 1); phone.add(phoneLight, plT); phoneLight.target = plT;
+
+// ---------- load ----------
+const people = [];
+if (LINEUP) {
+  const ks = ["rpm", "qman", "qsmooth", "xbot"];
+  for (let i = 0; i < ks.length; i++) { const P = new Person(await model(ks[i])); people.push({ P, f: () => P.pose({ at: [(i - 1.5) * 1.0, 0.4], yaw: 0, feet: { L: v3((i - 1.5) + 0.11, P.ankleY, 0.4), R: v3((i - 1.5) - 0.11, P.ankleY, 0.4) }, hands: { L: v3((i - 1.5) + 0.25, P.hipY - 0.32, 0.42), R: v3((i - 1.5) - 0.25, P.hipY - 0.32, 0.42) }, grip: 0.4 }) }); }
+  const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(1.5, 3, 4); scene.add(key);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x202020, 0.8)); scene.fog = null; phone.visible = false;
+} else if (FILM2) {
+  const me = new Person(await model("qsmooth"), 1.78); window.__me = me; people.push({ P: me, f: n => me.pose(heroPose(me, n / FPS)) });
+  const addRobot = async f => { const P = new Person(await model("xbot"), 1.3, true); const badge = new THREE.Mesh(badgeG, badgeMat); scene.add(badge); robots.push({ P, badge }); people.push({ P, f: n => P.pose(f(P, n / FPS)) }); return P; };
+  await addRobot(robotPose);
+  const crowd = [[1, "f_dress", 0.95, 3, 1.66], [2, "m_shirt", 1.05, 5, 1.8], [3, "f_casual", 0.9, 8, 1.64], [4, "m_suit", 1.0, 10, 1.83],
+    [5, "f_tank", 0.92, 12, 1.68], [6, "m_long", 1.08, 9, 1.77], [7, "f_alt", 0.98, 14, 1.65], [8, "qman", 1.0, 11, 1.79]]; // stair, who, seconds per step, start step, height
+  for (const [s, who, per, st, h] of crowd) {
+    const P = new Person(await model(who), h), off = s * 0.37, lb = s * 1.3;
+    people.push({ P, f: n => P.pose(climb2(P, s, n / FPS + off, per, st, 0.2)) });
+    await addRobot((R, t) => { const b = bump((t + lb) % 7, 2.0, 3.2); const c = climb2(R, s, t + off, per, st + 2, -0.27, { yaw: -1.1 * b, pitch: 0.1 - 0.2 * b }); c.twist += -0.28 * b; return c; });
+  }
+  phone.visible = false;
+} else {
+  const me = new Person(await model(WHO), 1.78, plainOf(WHO)); window.__me = me;
+  people.push({ P: me, f: n => me.pose(FILM ? filmPose(me, n / FPS) : guyPose(me, n)) });
+  const crowd = [[1, 0.95, 3], [2, 1.1, 6], [3, 0.9, 9], [4, 1.05, 12], [5, 1.0, 14], [6, 0.92, 10]]; // stair, seconds per step, start step
+  for (const [s, per, st] of crowd) { const P = new Person(await model(CROWD), 1.72 + 0.06 * ((s * 7) % 3) / 2, plainOf(CROWD)); people.push({ P, f: n => P.pose(climbPose(P, s, n / FPS + s * 0.37, per, st)) }); }
+}
+
+// our guy: stands with the phone, looks up at the others, looks back, climbs his first step
+function guyPose(P, n) {
+  const x = STAIRS[0][0], z0 = STAIRS[0][1] + 0.3;
+  const lookUp = seg(n, 45, 72) - seg(n, 118, 138);             // head up and to his right, then back
+  const c1 = seg(n, 150, 172), c2 = seg(n, 160, 190), c3 = seg(n, 182, 204); // right foot, body, left foot
+  const breath = Math.sin(n / FPS * 2 * Math.PI / 4.2) * 0.006;
+  const R0 = v3(x + 0.11, P.ankleY, z0 - 0.06), L0 = v3(x - 0.11, P.ankleY, z0 + 0.02);
+  const R1 = foot(0, 0, 1, P), L1 = foot(0, 0, -1, P);
+  const Rf = R0.clone().lerp(R1, c1); Rf.y += Math.sin(Math.PI * c1) * 0.12;
+  const Lf = L0.clone().lerp(L1, c3); Lf.y += Math.sin(Math.PI * c3) * 0.12;
+  const zc = z0 - 0.02 - c2 * (z0 - stepZ(0, 0) - 0.02), yc = c2 * RISE;
+  const hips = v3(0, -0.018 + yc + breath - 0.03 * Math.sin(Math.PI * c2), 0);
+  const chest = P.neckY + yc - 0.22, hz = zc - 0.34;               // phone in front of the chest, a bit low
+  const ph = v3(x + 0.02, chest - 0.05 + 0.04 * lookUp, hz);
+  return { at: [x, zc], yaw: Math.PI, hips, bend: 0.12 * (1 - lookUp) + 0.06 * c2, feet: { L: Lf, R: Rf }, toe: { L: 0, R: 0 },
+    hands: { R: ph.clone().add(v3(0.035, -0.06, 0.02)), L: ph.clone().add(v3(-0.05, -0.065, 0.025)) }, palm: 1.2, grip: 0.7,
+    look: { yaw: -1.05 * lookUp, pitch: -0.55 * (1 - lookUp) + 0.32 * lookUp + 0.25 * c2 * (1 - lookUp) }, phoneAt: ph };
+}
+
+// ---------- the film: one rough pass of the whole story (time in seconds) ----------
+// 0 wide: dark room, others climb, he stands still | 3.5 close: on his phone | 7 he looks up at the others
+// 10 over his shoulder: someone keeps climbing | 13 close: he looks back down, switches app (screen goes lime) |
+// 16.5 side: he climbs, each step lights lime under his foot | 23 camera pulls back: his lime stair among the others |
+// 27.5 logo, still
+const sg = (t, a, b) => ease((t - a) / (b - a));
+const CLIMB0 = 17.0, STRIDE = 0.78, NSTRIDE = 13;
+function feetAt(P, t) { // step over step: stride k puts the R (k even) or L foot on step k
+  const x = STAIRS[0][0], z0 = STAIRS[0][1] + 0.3;
+  const f = { R: v3(x + 0.11, P.ankleY, z0 - 0.06), L: v3(x - 0.11, P.ankleY, z0 + 0.02) }, land = [];
+  for (let k = 0; k < NSTRIDE; k++) {
+    const a = CLIMB0 + k * STRIDE, side = k % 2 ? "L" : "R", to = foot(0, k, side === "R" ? 1 : -1, P);
+    if (t <= a) break;
+    const u = ease(Math.min(1, (t - a) / (STRIDE * 0.9))), from = f[side].clone();
+    f[side] = from.lerp(to, u); f[side].y += Math.sin(Math.PI * u) * 0.11; land.push(a + STRIDE * 0.9);
+  }
+  return { f, land };
+}
+function filmPose(P, t) {
+  const x = STAIRS[0][0];
+  const lookUp = sg(t, 7.3, 8.1) - sg(t, 13.2, 13.9);
+  const { f } = feetAt(P, t), mid = f.L.clone().add(f.R).multiplyScalar(0.5);
+  const top = Math.max(0, (f.L.y + f.R.y) / 2 - P.ankleY), climbing = sg(t, CLIMB0, CLIMB0 + 0.6);
+  const breath = Math.sin(t * 2 * Math.PI / 4.2) * 0.006;
+  const zc = mid.z + 0.02 * (1 - climbing) - 0.06 * climbing;
+  const hips = v3(0, -0.018 + top + breath - 0.02 * climbing * Math.abs(Math.sin(Math.PI * (t - CLIMB0) / STRIDE)), 0);
+  const chest = P.neckY + top - 0.22, ph = v3(x + 0.02, chest - 0.05 + 0.04 * lookUp, zc - 0.34);
+  return { at: [x, zc], yaw: Math.PI, hips, bend: 0.12 * (1 - lookUp) * (1 - climbing) + 0.08 * climbing, feet: f,
+    hands: { R: ph.clone().add(v3(0.035, -0.06, 0.02)), L: ph.clone().add(v3(-0.05, -0.065, 0.025)) }, palm: 1.2, grip: 0.7,
+    look: { yaw: -0.5 * lookUp, pitch: (-0.55 * (1 - lookUp) + 0.35 * lookUp) * (1 - climbing) + 0.05 * climbing } };
+}
+const LIME = new THREE.Color(0xd4ff3f), WARM = new THREE.Color(0xffe9cf), FEED = new THREE.Color(0xdfe8ff), HALVE = new THREE.Color(0xb8e03a);
+function filmLights(t) {
+  const me = people[0].P, { land } = feetAt(me, t);
+  stripsOf[0].forEach((st, j) => { const u = j < land.length ? sg(t, land[j] - 0.05, land[j] + 0.3) : 0;
+    st.material.emissive.copy(WARM).lerp(LIME, u); st.material.emissiveIntensity = 1.8 + 0.6 * u; });
+  const sw = sg(t, 14.6, 15.0); // he taps: the feed goes, Halve opens
+  screenMat.emissive.copy(FEED).lerp(HALVE, sw); screenMat.emissiveIntensity = 0.8 * (1 - sw) + 0.55 * sw + (t < 14.6 ? 0.06 * Math.sin(t * 9) : 0);
+  phoneLight.color.copy(FEED).lerp(HALVE, sw * 0.5); phoneLight.intensity = 0.22 * (1 - 0.45 * sw);
+}
+const lerpV = (a, b, u) => a.clone().lerp(b, u);
+function filmCamera(t) {
+  const me = people[0].P, hp = wpos(me.b.Hips);
+  if (t < 3.5) { camera.fov = 42; camera.position.copy(lerpV(v3(0.45, 1.35, 5.4), v3(0.45, 1.38, 4.9), sg(t, 0, 3.5))); camera.lookAt(0, 2.4, -5); }
+  else if (t < 10 || (t >= 13 && t < 16.5)) { const t0 = t < 10 ? 3.5 : 13; camera.fov = 40;
+    camera.position.copy(lerpV(v3(3.1, 1.4, -1.15), v3(2.85, 1.4, -1.05), sg(t, t0, t0 + 3.5))); camera.lookAt(0, 1.0, 0.1); }
+  else if (t < 13) { camera.fov = 34; camera.position.set(-0.32, 1.66, 1.1);
+    const nb = wpos(people[1].P.b.Head); camera.lookAt(lerpV(v3(0.9, 1.9, -2.0), nb, 0.85)); }
+  else { // side, following him, then the pull back
+    const near = v3(3.6, hp.y + 0.55, hp.z - 1.3), look = v3(0, hp.y + 0.25, hp.z - 0.75);
+    const u = t < 23 ? 0 : 1 - Math.pow(1 - Math.min(1, (t - 23) / 4.5), 3); // starts quick, settles long
+    camera.fov = 40 + 4 * u; camera.position.copy(lerpV(near, v3(11.5, 5.2, -5.5), u)); camera.lookAt(lerpV(look, v3(0, 2.2, -4.0), u));
+  }
+  camera.updateProjectionMatrix();
+}
+function film2Lights(t) {
+  stripsOf[0].forEach((st, j) => { const u = sg(t, limeAt(j) - 0.05, limeAt(j) + 0.3); st.material.emissive.copy(WARM).lerp(LIME, u); st.material.emissiveIntensity = 1.8 + 0.6 * u; });
+}
+function film2Camera(t) {
+  const hp = wpos(people[0].P.b.Hips);
+  if (t < 4) { camera.fov = 40; camera.position.copy(lerpV(v3(-6.8, 2.7, 3.0), v3(-6.4, 2.7, 2.8), sg(t, 0, 4))); camera.lookAt(0.6, 2.0, -3.0); }
+  else if (t < 8.3) { camera.fov = 38; camera.position.copy(lerpV(v3(2.7, 1.45, -1.4), v3(2.5, 1.45, -1.25), sg(t, 4, 8.3))); camera.lookAt(0.15, 1.1, 0.2); }
+  else if (t < 12.6) { camera.fov = 52; camera.position.copy(lerpV(v3(2.0, 1.45, -2.3), v3(1.85, 1.43, -2.15), sg(t, 8.3, 12.6))); camera.lookAt(-0.6, 0.85, 0.3); }
+  else {
+    const near = v3(4.2, hp.y + 0.7, hp.z - 1.1), look = v3(-0.1, hp.y + 0.3, hp.z - 0.45);
+    const u = t < 23 ? 0 : 1 - Math.pow(1 - Math.min(1, (t - 23) / 4.5), 3);
+    camera.fov = 42 + 4 * u; camera.position.copy(lerpV(near, v3(12.5, 5.8, -6.0), u)); camera.lookAt(lerpV(look, v3(0, 2.4, -4.5), u));
+  }
+  camera.updateProjectionMatrix();
+}
+const logo = document.createElement("div");
+logo.style.cssText = "position:fixed;inset:0;background:#0B0C0E;display:flex;align-items:center;justify-content:center;opacity:0";
+logo.innerHTML = await (await fetch("../../looks/halve-logo.svg")).text(); logo.firstElementChild.style.width = Math.round(W * 0.62) + "px";
+if (FILM || FILM2) document.body.appendChild(logo);
+
+// ---------- final look: glow, contrast, film grain ----------
+const composer = new EffectComposer(renderer); composer.setPixelRatio(1); composer.setSize(W, H);
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(new ShaderPass({ uniforms: { tDiffuse: { value: null } }, vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`, fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ vec4 c=texture2D(tDiffuse,vUv); c.rgb = (c.r==c.r && c.g==c.g && c.b==c.b) ? min(c.rgb, vec3(60.0)) : vec3(0.0); gl_FragColor=vec4(c.rgb,1.0);}` }));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), 0.55, 0.55, 0.9));
+composer.addPass(new OutputPass());
+const grade = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, t: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float t; varying vec2 vUv;
+    float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)) + t*13.1) * 43758.5453); }
+    void main(){ vec2 c = vUv - 0.5; vec3 col = texture2D(tDiffuse, vUv).rgb;
+      col = (col - 0.5) * 1.06 + 0.5; col *= 1.0 - 0.5*pow(length(c*vec2(1.0,0.75))*1.35, 2.2);
+      col += (h(vUv*1000.0) - 0.5) * 0.045; gl_FragColor = vec4(clamp(col,0.0,1.0),1.0); }`,
+});
+if (!LINEUP) composer.addPass(grade);
+
+// ---------- cameras ----------
+function placeCamera(n) {
+  if (LINEUP) { camera.fov = 30; camera.position.set(0, 1.1, 12.5); camera.lookAt(0, 0.95, 0.4); }
+  else if (SHOT === "wide") { camera.fov = 42; camera.position.set(0.45, 1.35, 5.4); camera.lookAt(0.0, 2.4, -5); }
+  else if (SHOT === "side") { camera.fov = 38; camera.position.set(-10.5, 3.2, 3.5); camera.lookAt(0, 2.3, -3); }
+  else { camera.fov = 40; camera.position.set(3.1, 1.4, -1.15); camera.lookAt(0.0, 1.0, 0.1); }
+  camera.updateProjectionMatrix();
+}
+function renderFrame(n) {
+  for (const p of people) p.f(n);
+  const me = people[0]?.P;
+  if (FILM2) placeBadges();
+  if (me && !LINEUP && !FILM2) { // phone sits between his hands, screen toward his face
+    const head = wpos(me.b.Head), pr = wpos(me.b.RightHandMiddle1), pl = wpos(me.b.LeftHandMiddle1);
+    phone.position.copy(pr.lerp(pl, 0.4)).addScaledVector(me.fwd, 0.015); phone.lookAt(head); phone.rotateX(-0.25);
+  }
+  if (FILM) { const t = n / FPS; filmLights(t); filmCamera(t); logo.style.opacity = sg(t, 27.5, 28.3); }
+  else if (FILM2) { const t = n / FPS; film2Lights(t); film2Camera(t); logo.style.opacity = sg(t, 27.5, 28.3); } else placeCamera(n);
+  grade.uniforms.t.value = n * 0.37; composer.render();
+}
+window.renderFrame = renderFrame; window.FRAMES = FRAMES;
+renderFrame(0); window.ready = true;
+</script></body></html>
