@@ -2,3 +2,7 @@ node_modules/
 out/
 assets/people/demo/
 .DS_Store
+scenes/night-bedroom/film/
+scenes/night-bedroom/poses/
+scenes/night-bedroom/*.npz
+__pycache__/
