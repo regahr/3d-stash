@@ -10,6 +10,8 @@ See everything with a picture in the **[catalogue](CATALOGUE.md)**.
 | Folder | What it holds |
 |---|---|
 | `practices/3d-worlds.md` | The playbook: order of work, what makes a scene look real, camera, how to pick and pose 3D people, rendering, music. |
+| `practices/scroll-worlds.md` | The playbook for a website that is one 3D world you scroll through: order of work, rules, traps and checks. |
+| `kits/scroll-world/` | Small parts for such a site: camera way, words that stay with a spot, safe lightning, a loading sign, and an example. |
 | `scenes/alley/` | A rainy night alley, built up in 8 steps (`?step=1..8`). `&real=1` uses the photo textures and real models. |
 | `scenes/stair/` | A dark room with one lit stair per person. People climb, small robots help. `?film=2` is the whole 31-second story; `?shot=wide\|side\|close` and `?who=` are the tests. |
 | `scenes/night-bedroom/` | A bedroom at night seen through one person's eyes, made in Blender with code only. Has its own README. |
@@ -18,7 +20,7 @@ See everything with a picture in the **[catalogue](CATALOGUE.md)**.
 | `assets/props/` | Bin, bags, crates, boxes, can, air-con unit, power box, wall lamp, from Poly Haven. |
 | `assets/people/` | 9 rigged people from Quaternius (5 men, 4 women), ready to pose. |
 | `lib/` | three.js r169 and the add-ons the scenes use (bloom, mirror, GLTF loader, skeleton clone). |
-| `tools/` | `shoot.mjs` renders frames, `fetch-demo-people.sh` gets the three.js demo people, `glbinfo.py` lists a model's bones and clips, `export_hands.py` and `preview_props.py` make the hand files and catalogue pictures in Blender. |
+| `tools/` | `shoot.mjs` renders frames, `scan-jumps.mjs` finds jumps and black moments in a scroll page, `fetch-demo-people.sh` gets the three.js demo people, `glbinfo.py` lists a model's bones and clips, `export_hands.py` and `preview_props.py` make the hand files and catalogue pictures in Blender. |
 | `looks/` | The Halve logo, used by the stair scene's robot badge and end card. |
 | `previews/` | What the scenes look like: the alley's 8 steps, before and after, a walk; the people lineup; the stair rough; the hands, props and night bedroom for the catalogue. |
 

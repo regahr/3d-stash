@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>scroll world, smallest example</title>
+<style>body{margin:0;background:#0D2A22;height:600vh}canvas{position:fixed;inset:0;width:100%;height:100%}h2{position:fixed;left:0;top:0;margin:0;color:#fff;font:600 28px system-ui;opacity:0}</style>
+<canvas></canvas><h2>words that stay with a spot</h2>
+<script type="importmap">{"imports":{"three":"../../lib/three.module.js"}}</script>
+<script type="module">
+// One camera way tied to the scroll. ?jump puts a hard cut in it on purpose, to see that tools/scan-jumps.mjs finds it.
+import * as T from "three"; import { track } from "./track.js"; import { ss } from "./util.js"; import { place, show } from "./labels.js";
+const cv = document.querySelector("canvas"), r = new T.WebGLRenderer({ canvas: cv, antialias: true, preserveDrawingBuffer: true }), sc = new T.Scene, cam = new T.PerspectiveCamera(35, 1, .1, 200), h2 = document.querySelector("h2"), W = { cam };
+sc.background = new T.Color("#bfe9dc"); sc.add(new T.HemisphereLight("#fff", "#4a7", 3)); const g = new T.Mesh(new T.PlaneGeometry(80, 80).rotateX(-Math.PI / 2), new T.MeshLambertMaterial({ color: "#3f8f4a" })); sc.add(g);
+for (let i = 0; i < 24; i++) { const m = new T.Mesh(new T.BoxGeometry(1, 1 + i % 3, 1), new T.MeshLambertMaterial({ color: i % 2 ? "#ffe27a" : "#c96b3c" })); m.position.set((i % 6) * 3 - 8, .5 + i % 3 / 2, -(i / 6 | 0) * 5); sc.add(m) }
+const S = {}, H = () => innerHeight, len = () => document.body.scrollHeight - H(), way = track([[0, { x: -6, y: 2, z: 12, pitch: -.05 }], [.4, { x: 0, y: 9, z: 9, pitch: -.8 }], [1, { x: 6, y: 1.6, z: 7, pitch: .02 }]]), jump = location.search.includes("jump");
+const draw = y => { const p = y / len(); W.W = innerWidth; W.H = H(); r.setSize(W.W, W.H, false); cam.aspect = W.W / W.H; way.at(p, S); cam.position.set(S.x + (jump && p > .6 ? 3 : 0), S.y, S.z); cam.rotation.set(S.pitch, 0, 0); cam.fov = S.fov; cam.updateProjectionMatrix(); cam.updateMatrixWorld(); r.render(sc, cam); place(W, h2, -8, 2, 0); show(h2, 1 - ss(p, .1, .25)) };
+let y = scrollY, last = performance.now(); if (!location.search.includes("shot")) requestAnimationFrame(function loop(t) { y += (scrollY - y) * (1 - Math.exp(-(t - last) / 1000 * 13)); last = t; draw(y); requestAnimationFrame(loop) });
+window.SHOT = { canvas: cv, length: len, draw }; // what the test tools use
+</script>

@@ -1,0 +1,25 @@
+/* Something is still on its way. .load = the farm (front page), .wait = the next page. Colours are the farm's. */
+.load,.wait{font:500 15px/1.4 J,ui-monospace,monospace;color:#F2F7EE;pointer-events:none;opacity:0;visibility:hidden}
+.load .ld-egg,.wait .ld-egg{display:block;overflow:visible;transform-origin:50% 92%;animation:egg-rock 1.5s cubic-bezier(.45,0,.55,1) infinite}
+@keyframes egg-rock{0%,46%,100%{transform:rotate(0)}8%{transform:rotate(-9deg)}18%{transform:rotate(8deg)}28%{transform:rotate(-5deg)}38%{transform:rotate(3deg)}}
+.load .ld-crack{stroke-dasharray:1;stroke-dashoffset:1;transition:stroke-dashoffset .5s cubic-bezier(.23,1,.32,1)}
+.load[data-step="1"] .ld-c1,.load[data-step="2"] :is(.ld-c1,.ld-c2),.load[data-step="3"] .ld-crack{stroke-dashoffset:0}
+.load .ld-rail{display:block;height:4px;border-radius:4px;background:rgba(242,247,238,.22);overflow:hidden}
+.load .ld-rail i{display:block;height:100%;border-radius:4px;background:#FFE27A;transform-origin:0 50%;transform:scaleX(var(--p,.06));transition:transform .9s cubic-bezier(.23,1,.32,1)}
+.load a{color:#B9F5D6;text-decoration:underline;text-underline-offset:4px;pointer-events:auto}
+@keyframes load-in{to{opacity:1;visibility:visible}}
+
+/* only while the farm is expected, and only if it takes longer than a moment */
+.farm .load{position:fixed;z-index:12;animation:load-in .3s .5s ease-out forwards}
+.farm.live .load{animation:none;transition:opacity .3s ease-out,visibility 0s .3s}
+/* A small sign while you read the first words, a card in the middle when you are already further down */
+.load{display:none}.farm .load{right:28px;bottom:26px;display:grid;grid-template-columns:34px 170px;gap:4px 14px;align-items:center;padding:12px 18px 14px 14px;border-radius:12px;background:rgba(9,38,29,.94);box-shadow:0 12px 34px -10px rgba(0,20,12,.6)}
+.load .ld-egg{width:34px;grid-row:1/3}.load p{margin:0}.load .ld-more{display:none}
+.farm:not(.live) .load.mid{right:auto;left:50%;top:50%;bottom:auto;translate:-50% -50%;grid-template-columns:min(260px,66vw);justify-items:center;text-align:center;gap:16px;padding:30px 34px 26px;border-radius:18px;font-size:17px}
+.farm:not(.live) .load.mid .ld-egg{width:92px;grid-row:auto}.farm:not(.live) .load.mid .ld-rail{width:100%}.farm:not(.live) .load.mid .ld-more{display:block;font-size:15px}
+@media(max-width:759px){.farm .load{right:14px;left:14px;bottom:88px;grid-template-columns:34px 1fr}}
+/* the next page */
+.wait{white-space:nowrap;position:fixed;z-index:60;left:50%;bottom:28px;translate:-50% 0;display:flex;gap:12px;align-items:center;padding:12px 20px 12px 16px;border-radius:12px;background:#0D2A22;border:1px solid rgba(185,245,214,.35);box-shadow:0 12px 34px -10px rgba(0,20,12,.7);transition:opacity .2s ease-out,visibility 0s .2s}
+.wait.on{opacity:1;visibility:visible;transition-delay:0s}.wait .ld-egg{width:26px}
+@media(prefers-reduced-motion:reduce){.load .ld-egg,.wait .ld-egg{animation:none}.load .ld-rail i,.load .ld-crack{transition:none}}
+@media print{.load,.wait{display:none!important}}
